@@ -198,56 +198,170 @@ static bool read_line(char *line, size_t capacity)
     return false;
 }
 
-int main(void)
+typedef struct {
+    int x, y, width, height;
+} Wall;
+
+typedef struct {
+    int start_x, start_y, end_x, end_y;
+    long long min_x, min_y, max_x, max_y;
+    Wall *walls;
+    size_t wall_count, wall_capacity;
+} Grid;
+
+static void include_point(Grid *grid, long long x, long long y)
+{
+    if (x < grid->min_x) grid->min_x = x;
+    if (x > grid->max_x) grid->max_x = x;
+    if (y < grid->min_y) grid->min_y = y;
+    if (y > grid->max_y) grid->max_y = y;
+}
+
+static bool read_setup(Grid *grid)
+{
+    char line[256];
+    puts("Start:");
+    if (!read_line(line, sizeof line) ||
+        sscanf(line, "( %d , %d )", &grid->start_x, &grid->start_y) != 2)
+        return false;
+    printf("(%d, %d)\n", grid->start_x, grid->start_y);
+    puts("End:");
+    if (!read_line(line, sizeof line) ||
+        sscanf(line, "( %d , %d )", &grid->end_x, &grid->end_y) != 2)
+        return false;
+    printf("(%d, %d)\n", grid->end_x, grid->end_y);
+    grid->min_x = grid->max_x = grid->start_x;
+    grid->min_y = grid->max_y = grid->start_y;
+    include_point(grid, grid->end_x, grid->end_y);
+
+    puts("Walls:");
+    while (read_line(line, sizeof line)) {
+        if (strcmp(line, "done") == 0) {
+            puts("done");
+            return true;
+        }
+        Wall wall;
+        if (sscanf(line, "( %d , %d ), %d , %d",
+                   &wall.x, &wall.y, &wall.width, &wall.height) != 4 ||
+            wall.width <= 0 || wall.height <= 0)
+            return false;
+        if (grid->wall_count == grid->wall_capacity) {
+            if (grid->wall_capacity > SIZE_MAX / 2)
+                fail("Too many walls.");
+            size_t next = grid->wall_capacity == 0 ? 8 : grid->wall_capacity * 2;
+            grid->walls = resize_array(grid->walls, next, sizeof *grid->walls);
+            grid->wall_capacity = next;
+        }
+        grid->walls[grid->wall_count++] = wall;
+        include_point(grid, wall.x, wall.y);
+        include_point(grid, (long long)wall.x + wall.width - 1,
+                      (long long)wall.y + wall.height - 1);
+        printf("(%d, %d), %d, %d\n", wall.x, wall.y, wall.width, wall.height);
+    }
+    return false;
+}
+
+/* Store rectangles instead of allocating a cell for every point in the grid. */
+static bool is_wall(const Grid *grid, long long x, long long y)
+{
+    for (size_t i = 0; i < grid->wall_count; ++i) {
+        const Wall *wall = &grid->walls[i];
+        if (x >= wall->x && x < (long long)wall->x + wall->width &&
+            y >= wall->y && y < (long long)wall->y + wall->height)
+            return true;
+    }
+    return false;
+}
+
+static int manhattan(int x, int y, int end_x, int end_y)
+{
+    return checked_cost(llabs((long long)x - end_x) +
+                        llabs((long long)y - end_y));
+}
+
+static void print_path(const Node *goal)
+{
+    size_t length = 0;
+    for (const Node *node = goal; node != NULL; node = node->parent)
+        ++length;
+    const Node **path = resize_array(NULL, length, sizeof *path);
+    size_t index = length;
+    for (const Node *node = goal; node != NULL; node = node->parent)
+        path[--index] = node;
+    puts("Path:");
+    for (size_t i = 0; i < length; ++i)
+        printf("%s(%d, %d)", i == 0 ? "" : " ", path[i]->x, path[i]->y);
+    putchar('\n');
+    free(path);
+}
+
+static void search(const Grid *grid)
 {
     MinHeap open;
     ClosedList closed;
     heap_init(&open);
     closed_list_init(&closed);
-    char line[256];
-    bool inserting = true;
-
-    while (read_line(line, sizeof line)) {
-        int x, y, g, h;
-        char target;
-        if (strcmp(line, "[O] Insert:") == 0 ||
-            strcmp(line, "Commands:") == 0)
-            continue;
-        if (strcmp(line, "done") == 0) {
-            inserting = false;
-            continue;
-        }
-        if (inserting) {
-            if (sscanf(line, "%d , %d , %d , %d", &x, &y, &g, &h) == 4)
-                heap_insert(&open, create_node(x, y, g, h, NULL));
-        } else if (strcmp(line, "[O] Extract") == 0) {
-            Node *node = heap_extract_min(&open);
-            if (node != NULL) {
-                closed_list_add(&closed, node);
-                printf("Extracted Node (%d, %d), f = %d, g = %d, h = %d\n",
-                       node->x, node->y, node->f, node->g, node->h);
-            }
-        } else if (strcmp(line, "[O] IsEmpty") == 0) {
-            puts(heap_is_empty(&open) ? "True" : "False");
-        } else if (strcmp(line, "[C] IsEmpty") == 0) {
-            puts(closed.size == 0 ? "True" : "False");
-        } else if (sscanf(line, "[%c] Find ( %d , %d )", &target, &x, &y) == 3) {
-            bool found = target == 'O' ? heap_find(&open, x, y) >= 0 :
-                         closed_list_contains(&closed, x, y);
-            printf("Node (%d, %d) has %sbeen found\n", x, y,
-                   found ? "" : "not ");
-        } else if (sscanf(line, "[O] DecreaseKey ( %d , %d ), new_g = %d",
-                          &x, &y, &g) == 3) {
-            int index = heap_find(&open, x, y);
-            if (index >= 0) {
-                Node *node = open.data[index];
-                heap_decrease_key(&open, index, g, node->h);
-                printf("Decreased key for Node (%d, %d): f = %d, g = %d, h = %d\n",
-                       x, y, node->f, node->g, node->h);
-            }
-        }
+    puts("Start Search:");
+    if (is_wall(grid, grid->start_x, grid->start_y)) {
+        puts("F");
+        return;
     }
+    heap_insert(&open, create_node(grid->start_x, grid->start_y, 0,
+                manhattan(grid->start_x, grid->start_y,
+                          grid->end_x, grid->end_y), NULL));
+
+    const int dx[] = {-1, 1, 0, 0};
+    const int dy[] = {0, 0, 1, -1};
+    while (!heap_is_empty(&open)) {
+        Node *current = heap_extract_min(&open);
+        closed_list_add(&closed, current);
+        printf("(%d, %d)\n", current->x, current->y);
+        if (current->x == grid->end_x && current->y == grid->end_y) {
+            puts("G");
+            print_path(current);
+            break;
+        }
+        for (int direction = 0; direction < 4; ++direction) {
+            /* Do boundary arithmetic before converting back to Node's int. */
+            long long nx = (long long)current->x + dx[direction];
+            long long ny = (long long)current->y + dy[direction];
+            if (nx < grid->min_x || nx > grid->max_x ||
+                ny < grid->min_y || ny > grid->max_y || is_wall(grid, nx, ny))
+                continue;
+            if (nx < INT_MIN || nx > INT_MAX || ny < INT_MIN || ny > INT_MAX)
+                fail("Coordinate exceeds the range supported by Node.");
+            int x = (int)nx, y = (int)ny;
+            if (closed_list_contains(&closed, x, y))
+                continue;
+            int g = checked_cost((long long)current->g + 1);
+            int index = heap_find(&open, x, y);
+            if (index < 0) {
+                heap_insert(&open, create_node(x, y, g,
+                            manhattan(x, y, grid->end_x, grid->end_y), current));
+            } else if (g < open.data[index]->g) {
+                Node *neighbor = open.data[index];
+                neighbor->parent = current;
+                heap_decrease_key(&open, index, g, neighbor->h);
+            }
+        }
+        puts(heap_is_empty(&open) ? "F" : "P");
+    }
+    /* Parents are borrowed references; free each node only through its list. */
     heap_free(&open);
     closed_list_free(&closed);
+}
+
+int main(void)
+{
+    Grid grid = {0};
+    if (!read_setup(&grid)) {
+        free(grid.walls);
+        fprintf(stderr, "Invalid or incomplete setup.\n");
+        return EXIT_FAILURE;
+    }
+    printf("SW Corner:\n(%lld, %lld), %lld, %lld\n", grid.min_x, grid.min_y,
+           grid.max_x - grid.min_x + 1, grid.max_y - grid.min_y + 1);
+    search(&grid);
+    free(grid.walls);
     return EXIT_SUCCESS;
 }
