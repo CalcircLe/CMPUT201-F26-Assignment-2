@@ -279,7 +279,7 @@ static int manhattan(int x, int y, int end_x, int end_y)
                         llabs((long long)y - end_y));
 }
 
-static void print_path(const Node *goal)
+static void print_path(const Node *goal, const Grid *grid)
 {
     size_t length = 0;
     for (const Node *node = goal; node != NULL; node = node->parent)
@@ -290,7 +290,8 @@ static void print_path(const Node *goal)
         path[--index] = node;
     puts("Path:");
     for (size_t i = 0; i < length; ++i)
-        printf("%s(%d, %d)", i == 0 ? "" : " ", path[i]->x, path[i]->y);
+        printf("%s(%lld, %lld)", i == 0 ? "" : " ",
+               grid->min_x + path[i]->x, grid->min_y + path[i]->y);
     putchar('\n');
     free(path);
 }
@@ -306,27 +307,36 @@ static void search(const Grid *grid)
         puts("F");
         return;
     }
-    heap_insert(&open, create_node(grid->start_x, grid->start_y, 0,
-                manhattan(grid->start_x, grid->start_y,
-                          grid->end_x, grid->end_y), NULL));
+    /* Nodes use offsets from the southwest corner. Translation preserves
+     * Manhattan distances and tie-breaking, even if walls extend past INT_MAX.
+     * Convert back to world coordinates only for wall checks and output. */
+    int start_x = checked_cost(grid->start_x - grid->min_x);
+    int start_y = checked_cost(grid->start_y - grid->min_y);
+    int end_x = checked_cost(grid->end_x - grid->min_x);
+    int end_y = checked_cost(grid->end_y - grid->min_y);
+    long long width = grid->max_x - grid->min_x + 1;
+    long long height = grid->max_y - grid->min_y + 1;
+    heap_insert(&open, create_node(start_x, start_y, 0,
+                manhattan(start_x, start_y, end_x, end_y), NULL));
 
     const int dx[] = {-1, 1, 0, 0};
     const int dy[] = {0, 0, 1, -1};
     while (!heap_is_empty(&open)) {
         Node *current = heap_extract_min(&open);
         closed_list_add(&closed, current);
-        printf("(%d, %d)\n", current->x, current->y);
-        if (current->x == grid->end_x && current->y == grid->end_y) {
+        printf("(%lld, %lld)\n", grid->min_x + current->x,
+               grid->min_y + current->y);
+        if (current->x == end_x && current->y == end_y) {
             puts("G");
-            print_path(current);
+            print_path(current, grid);
             break;
         }
         for (int direction = 0; direction < 4; ++direction) {
             /* Do boundary arithmetic before converting back to Node's int. */
             long long nx = (long long)current->x + dx[direction];
             long long ny = (long long)current->y + dy[direction];
-            if (nx < grid->min_x || nx > grid->max_x ||
-                ny < grid->min_y || ny > grid->max_y || is_wall(grid, nx, ny))
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height ||
+                is_wall(grid, grid->min_x + nx, grid->min_y + ny))
                 continue;
             if (nx < INT_MIN || nx > INT_MAX || ny < INT_MIN || ny > INT_MAX)
                 fail("Coordinate exceeds the range supported by Node.");
@@ -337,7 +347,7 @@ static void search(const Grid *grid)
             int index = heap_find(&open, x, y);
             if (index < 0) {
                 heap_insert(&open, create_node(x, y, g,
-                            manhattan(x, y, grid->end_x, grid->end_y), current));
+                            manhattan(x, y, end_x, end_y), current));
             } else if (g < open.data[index]->g) {
                 Node *neighbor = open.data[index];
                 neighbor->parent = current;
