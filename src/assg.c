@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Computed once from the grid corners, before creating any search nodes. */
+static long long heuristic_max = 0;
+
 static void fail(const char *message)
 {
     fprintf(stderr, "%s\n", message);
@@ -28,6 +31,15 @@ static int checked_cost(long long cost)
     if (cost < INT_MIN || cost > INT_MAX)
         fail("Cost exceeds the range supported by Node.");
     return (int)cost;
+}
+
+static int weighted_cost(int g, int h)
+{
+    /* floor(5 - 4*h/Hmax), using exact integer arithmetic. A one-cell
+     * grid has Hmax == 0 and its only cell is the goal (weight 5). */
+    long long weight = heuristic_max == 0 ? 5 :
+                       (5 * heuristic_max - 4LL * h) / heuristic_max;
+    return checked_cost(g + weight * h);
 }
 
 /* Both lists own their nodes. Extraction transfers ownership to the caller;
@@ -65,7 +77,7 @@ static void swap_nodes(Node **a, Node **b)
 Node *create_node(int x, int y, int g, int h, Node *parent)
 {
     Node *node = resize_array(NULL, 1, sizeof *node);
-    *node = (Node){x, y, g, h, checked_cost((long long)g + h), parent};
+    *node = (Node){x, y, g, h, weighted_cost(g, h), parent};
     return node;
 }
 
@@ -136,7 +148,7 @@ void heap_decrease_key(MinHeap *heap, int index, int new_g, int new_h)
     Node *node = heap->data[index];
     node->g = new_g;
     node->h = new_h;
-    node->f = checked_cost((long long)new_g + new_h);
+    node->f = weighted_cost(new_g, new_h);
     heapify_up(heap, index);
 }
 
@@ -371,6 +383,16 @@ int main(void)
     }
     printf("SW Corner:\n(%lld, %lld), %lld, %lld\n", grid.min_x, grid.min_y,
            grid.max_x - grid.min_x + 1, grid.max_y - grid.min_y + 1);
+    long long corner_x[] = {grid.min_x, grid.max_x};
+    long long corner_y[] = {grid.min_y, grid.max_y};
+    for (int x = 0; x < 2; ++x) {
+        for (int y = 0; y < 2; ++y) {
+            long long distance = llabs(corner_x[x] - grid.end_x) +
+                                 llabs(corner_y[y] - grid.end_y);
+            if (distance > heuristic_max)
+                heuristic_max = distance;
+        }
+    }
     search(&grid);
     free(grid.walls);
     return EXIT_SUCCESS;
